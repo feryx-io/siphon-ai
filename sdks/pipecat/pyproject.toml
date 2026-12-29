@@ -13,8 +13,10 @@ keywords = ["siphon-ai", "pipecat", "sip", "voice", "telephony"]
 dependencies = [
     # FastAPI/Starlette WebSocket support — the stack Pipecat telephony
     # deployments already run. Upper-bounded: the transport subclasses
-    # BaseInputTransport/BaseOutputTransport, whose hooks may move in 2.x.
-    "pipecat-ai[websocket]>=1.12,<2",
+    # BaseInputTransport/BaseOutputTransport, whose hooks move. In 1.19 they
+    # did: serialize() and deserialize() return lists, and with that no bot
+    # audio gets out. Raise this together with support for them.
+    "pipecat-ai[websocket]>=1.12,<1.19",
     # Typed protocol events (sdks/python) — reused, not re-derived, so the
     # SDK's schema-drift tests guard this package too.
     "siphon-ai-server>=0.28",

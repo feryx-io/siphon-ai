@@ -3,6 +3,6 @@
 # LLM + TTS, Silero VAD. `--echo` mode needs only the first four lines.
 ../../sdks/python
 ../../sdks/pipecat
-pipecat-ai[websocket]>=1.12,<2
+pipecat-ai[websocket]>=1.12,<1.19
 uvicorn>=0.30
-pipecat-ai[deepgram,openai,silero]>=1.12,<2
+pipecat-ai[deepgram,openai,silero]>=1.12,<1.19
