@@ -14,19 +14,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   behind the last one, as if no time had passed. Phones played it, but
   whatever places audio by timestamps, a call recorder for one, had it too
   early: by the whole pause with `idle_keepalive = "off"`, by about 0.3 s per
-  pause with `"silence"` or `"comfort_noise"`, and each pause added to it. The
-  timestamp now goes on through silence (RFC 3550 §5.1), and RTCP sender
+  pause with `"silence"`, and each pause added to it. The timestamp now goes on through silence (RFC 3550 §5.1), and RTCP sender
   reports agree with it. After a pause the peer sees the timestamp jump by
   its length, as from any endpoint with silence suppression
   (forge-media #256).
 - **SDES keys without base64 padding are read**, as rtpengine writes them
   unless `SDES-pad` is set. Its AES-GCM offers lost those suites before, or
   failed (forge-sdp 0.3.1).
+- **`siphon-ai-pipecat` no longer installs with Pipecat 1.19**, with which the
+  bot is silent: `serialize()` and `deserialize()` return lists there, and
+  the transport does not handle them yet. It now asks for `pipecat-ai`
+  1.12 to 1.18. If you installed it since December 18, install it again.
 
 ### Changed
 
 - **Upstream pin: forge-media v2026.11.22 → v2026.12.29** (forge-engine
   0.9.0, forge-rtp 0.10.0, forge-sdp 0.3.1, forge-webrtc 0.12.1).
+
+### Security
+
+- serde_json 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 (a deeply
+  nested JSON text can overflow the stack) and RUSTSEC-2026-0659. Also
+  anyhow, rustix and tokio for advisories about unsound functions.
 
 ## [0.58.0] - 2026-11-23
 
