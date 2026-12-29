@@ -2787,3 +2787,154 @@ async fn clear_after_audio_finished_closes_turn_completed() {
         .collect();
     assert_eq!(reasons, vec![PlayoutStopReason::Completed], "{evs:?}");
 }
+
+// ─── WS drop with reconnect on, while the caller is talking ─────────
+
+/// A tap that survives a WS drop, and everything a controller holds.
+struct Surviving {
+    manager: Arc<MediaBridgeManager>,
+    call: CallId,
+    caller_rx: mpsc::Receiver<Vec<u8>>,
+    playout_tx: mpsc::Sender<Vec<u8>>,
+    cmd_tx: mpsc::Sender<siphon_ai_media_glue::TapCommand>,
+    pump: tokio::task::JoinHandle<Result<TapDisconnect, MediaTapError>>,
+}
+
+fn surviving_tap(name: &str, caller_capacity: usize) -> Surviving {
+    let manager = Arc::new(MediaBridgeManager::with_capacities(64, 64));
+    let call = CallId::new(name);
+    let tap = MediaTap::attach(
+        &manager,
+        &Arc::new(forge_core::EventBus::new()),
+        call.clone(),
+        8000,
+    )
+    .expect("attach")
+    .with_survive_ws_drop(true);
+    let (caller_tx, caller_rx) = mpsc::channel(caller_capacity);
+    let (playout_tx, playout_rx) = mpsc::channel(10);
+    let (events_tx, _) = mpsc::channel(8);
+    let (cmd_tx, cmd_rx) = mpsc::channel(8);
+    let pump = tokio::spawn(tap.run(caller_tx, playout_rx, events_tx, cmd_rx));
+    Surviving {
+        manager,
+        call,
+        caller_rx,
+        playout_tx,
+        cmd_tx,
+        pump,
+    }
+}
+
+/// What the controller does about a drop: hold, then a fresh session.
+/// The caller must be heard on it.
+async fn reconnects(
+    manager: &Arc<MediaBridgeManager>,
+    call: &CallId,
+    cmd_tx: &mpsc::Sender<siphon_ai_media_glue::TapCommand>,
+) {
+    use siphon_ai_media_glue::{MohSource, TapCommand};
+    cmd_tx
+        .send(TapCommand::Park {
+            moh: Box::new(MohSource::new(None, 8000)),
+        })
+        .await
+        .expect("the tap is there to hold the caller");
+    let (caller_tx, mut caller_rx) = mpsc::channel(10);
+    let (_playout_tx, playout_rx) = mpsc::channel(10);
+    let (events_tx, _events_rx) = mpsc::channel(8);
+    cmd_tx
+        .send(TapCommand::Unpark {
+            caller_audio_tx: caller_tx,
+            playout_audio_rx: playout_rx,
+            events_tx,
+        })
+        .await
+        .expect("send unpark");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    manager
+        .try_send_inbound_frame(call, synth_inbound(90, 8000, vec![9i16; 160]))
+        .expect("send");
+    let bytes = tokio::time::timeout(Duration::from_secs(1), caller_rx.recv())
+        .await
+        .expect("the new session hears the caller")
+        .expect("channel open");
+    assert_eq!(unpack_pcm16_le(&bytes).unwrap(), vec![9i16; 160]);
+}
+
+#[tokio::test]
+async fn caller_audio_between_ws_drop_and_hold_does_not_end_the_tap() {
+    let s = surviving_tap("drop-then-audio", 10);
+    drop((s.caller_rx, s.playout_tx));
+    // The controller has not sent `Park` yet, and the caller goes on.
+    for seq in 1..=5 {
+        s.manager
+            .try_send_inbound_frame(&s.call, synth_inbound(seq, 8000, vec![1i16; 160]))
+            .expect("send");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(!s.pump.is_finished(), "a WS drop must not end the tap");
+    reconnects(&s.manager, &s.call, &s.cmd_tx).await;
+    drop(s.cmd_tx);
+    let end = tokio::time::timeout(Duration::from_secs(1), s.pump).await;
+    let end = end.expect("the controller ends it").unwrap().unwrap();
+    assert_eq!(end, TapDisconnect::ControllerHungUp);
+}
+
+#[tokio::test]
+async fn ws_drop_while_caller_audio_waits_to_be_sent_does_not_end_the_tap() {
+    // Nobody reads: the first frame fills the channel, the second waits.
+    let s = surviving_tap("audio-then-drop", 1);
+    for seq in 1..=2 {
+        s.manager
+            .try_send_inbound_frame(&s.call, synth_inbound(seq, 8000, vec![1i16; 160]))
+            .expect("send");
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop((s.caller_rx, s.playout_tx));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!s.pump.is_finished(), "a WS drop must not end the tap");
+    reconnects(&s.manager, &s.call, &s.cmd_tx).await;
+}
+
+#[tokio::test]
+async fn ws_drop_in_a_conference_does_not_end_the_tap() {
+    use siphon_ai_media_glue::{spawn_room, RoomConfig, TapCommand};
+    let mut s = surviving_tap("drop-in-room", 10);
+    let room = spawn_room(
+        RoomConfig {
+            room_id: "r-drop".into(),
+            sample_rate: 8000,
+            max_calls: 8,
+            join_tones: false,
+        },
+        None,
+    );
+    let membership = room.join("drop-in-room", 8000).await.expect("join");
+    s.cmd_tx
+        .send(TapCommand::JoinRoom { membership })
+        .await
+        .expect("send join");
+    // The session hears the room's mix, and the caller is in it.
+    let (manager, call) = (s.manager.clone(), s.call.clone());
+    let talking = tokio::spawn(async move {
+        for seq in 1.. {
+            let _ =
+                manager.try_send_inbound_frame(&call, synth_inbound(seq, 8000, vec![5i16; 160]));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(2), s.caller_rx.recv())
+        .await
+        .expect("the room's mix arrives")
+        .expect("channel open");
+    drop((s.caller_rx, s.playout_tx));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!s.pump.is_finished(), "a WS drop must not end the tap");
+    talking.abort();
+    s.cmd_tx
+        .send(TapCommand::LeaveRoom)
+        .await
+        .expect("send leave");
+    reconnects(&s.manager, &s.call, &s.cmd_tx).await;
+}
