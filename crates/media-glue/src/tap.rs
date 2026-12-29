@@ -1918,6 +1918,13 @@ impl MediaTap {
                             }
                         }
                         if caller_audio_tx.send(bytes).await.is_err() {
+                            if survive_ws_drop {
+                                // The WS dropped, and the controller has
+                                // not parked us yet. The frame has nobody
+                                // to go to; the `closed()` arm does the
+                                // rest.
+                                continue;
+                            }
                             debug!("caller_audio_tx closed; ending tap");
                             return Ok(TapDisconnect::ControllerHungUp);
                         }
@@ -1992,6 +1999,10 @@ impl MediaTap {
                         continue;
                     };
                     if caller_audio_tx.send(pack_pcm16_le(&samples)).await.is_err() {
+                        if survive_ws_drop {
+                            // As for the caller's own audio above.
+                            continue;
+                        }
                         debug!("caller_audio_tx closed; ending tap");
                         return Ok(TapDisconnect::ControllerHungUp);
                     }

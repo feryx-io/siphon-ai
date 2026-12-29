@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A call no longer ends now and then when its WS drops and reconnect is
+  on.** With `ws_reconnect_enabled`, caller audio that arrived between the
+  drop and the hold music ended the media task, so the caller was hung up on
+  ("tap unavailable; cannot hold for reconnect") instead of held. The same
+  could skip the prompt of `on_ws_failure = "play_prompt"`, and happened to
+  conference members. Since 0.7.3.
+
 ## [0.58.1] - 2026-12-29
 
 ### Fixed
