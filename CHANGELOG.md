@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.58.1] - 2026-12-29
+
 ### Fixed
 
 - **Bot audio keeps its place in time after a pause.** When the WS server sent
@@ -14,10 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   behind the last one, as if no time had passed. Phones played it, but
   whatever places audio by timestamps, a call recorder for one, had it too
   early: by the whole pause with `idle_keepalive = "off"`, by about 0.3 s per
-  pause with `"silence"`, and each pause added to it. The timestamp now goes on through silence (RFC 3550 §5.1), and RTCP sender
-  reports agree with it. After a pause the peer sees the timestamp jump by
-  its length, as from any endpoint with silence suppression
-  (forge-media #256).
+  pause with `"silence"`, and each pause added to it. The timestamp now goes
+  on through silence (RFC 3550 §5.1), and RTCP sender reports agree with it.
+  After a pause the peer sees the timestamp jump by its length, as from any
+  endpoint with silence suppression (forge-media #256).
 - **SDES keys without base64 padding are read**, as rtpengine writes them
   unless `SDES-pad` is set. Its AES-GCM offers lost those suites before, or
   failed (forge-sdp 0.3.1).
