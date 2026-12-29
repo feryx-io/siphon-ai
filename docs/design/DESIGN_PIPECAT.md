@@ -60,7 +60,7 @@ A Python package, `siphon-ai-pipecat`, at **`sdks/pipecat/`** **[decision]**
 (next to the protocol SDKs it builds on; an `examples/` folder is for
 runnable servers, not importable libraries). It depends on:
 
-- `pipecat-ai[websocket] >=1.12,<2`: FastAPI/Starlette WebSocket support,
+- `pipecat-ai[websocket] >=1.12,<1.19`: FastAPI/Starlette WebSocket support,
   which is what Pipecat telephony deployments (and Pipecat Cloud) already
   use.
 - `siphon-ai-server` (`sdks/python`): its typed event parser. The connector

@@ -121,7 +121,7 @@ jobs:
       - name: Install
         run: |
           pip install --quiet ./sdks/python "./sdks/pipecat[test]" \
-              "pipecat-ai[deepgram,openai,silero]>=1.12,<2" httpx
+              "pipecat-ai[deepgram,openai,silero]>=1.12,<1.19" httpx
       - name: siphon-ai-pipecat tests
         run: python3 -m pytest sdks/pipecat/tests -q
       - name: pipecat-bot-py smoke test

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`siphon-ai-pipecat` no longer installs with Pipecat 1.19**, with which the
+  bot is silent: `serialize()` and `deserialize()` return lists there, and
+  the transport does not handle them yet. It now asks for `pipecat-ai`
+  1.12 to 1.18. If you installed it since December 18, install it again.
+
+### Security
+
+- serde_json 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 (a deeply
+  nested JSON text can overflow the stack) and RUSTSEC-2026-0659. Also
+  anyhow, rustix and tokio for advisories about unsound functions.
+
 ## [0.58.0] - 2026-11-23
 
 ### Changed

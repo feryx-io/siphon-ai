@@ -20,7 +20,8 @@ Not yet on PyPI. Install from the repo, with the protocol SDK it builds on:
 pip install ./sdks/python ./sdks/pipecat
 ```
 
-Requires Python 3.10 or later and `pipecat-ai` 1.12 or later (below 2.0).
+Requires Python 3.10 or later and `pipecat-ai` 1.12 to 1.18. With 1.19 the
+transport does not work yet.
 
 ## Quickstart
 
