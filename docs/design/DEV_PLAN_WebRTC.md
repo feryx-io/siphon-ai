@@ -222,7 +222,7 @@ Abrupt-teardown scenarios from Phase 0 get a WebRTC variant: kill the browser pa
 
 - Package: the `webrtc` feature compiles into the release `.deb` and container (same artifacts, feature on at build, `enabled = false` at runtime by default — no second package to maintain)
 - Docs: a quickstart that goes from `docker compose up` to a talking browser tab in under five minutes, including a minimal bundled SIP.js example page served from the observability port. The example page is the demo *and* the smoke test.
-- Blog post for Phones Still Exist: "your browser is a SIP phone now" — the RFC 7118 + forge-webrtc story, with the real numbers from the soak runs. Natural sequel to the launch post.
+- Blog post for feryx.io: "your browser is a SIP phone now" — the RFC 7118 + forge-webrtc story, with the real numbers from the soak runs. Natural sequel to the launch post.
 - README/CHANGELOG discipline: WebRTC lands in the CHANGELOG with the same rigor as 0.50.0, and the README feature list updates in the same PR. (The README lag problem does not get a new feature to lag on.)
 
 ---
