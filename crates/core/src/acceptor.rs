@@ -2393,15 +2393,16 @@ struct TeardownContext {
     flow: Option<DialogFlow>,
 }
 
-/// Send an outbound BYE on the confirmed dialog for `sip_call_id`,
+/// Send an outbound BYE on the confirmed dialog `dialog_id`,
 /// if we have the plumbing for it. Logs the outcome and returns —
 /// the cleanup task can't recover from a BYE failure, so this is
 /// best-effort. `bridge_call_id` is only used for log correlation.
 async fn send_outbound_bye(
     teardown: Option<&TeardownContext>,
-    sip_call_id: &str,
+    dialog_id: &DialogId,
     bridge_call_id: &str,
 ) {
+    let sip_call_id = dialog_id.call_id();
     let Some(ctx) = teardown else {
         warn!(
             call_id = %bridge_call_id,
@@ -2411,7 +2412,7 @@ async fn send_outbound_bye(
         );
         return;
     };
-    let Some(dialog) = ctx.dialog_manager.find_by_call_id(sip_call_id) else {
+    let Some(dialog) = ctx.dialog_manager.get(dialog_id) else {
         debug!(
             call_id = %bridge_call_id,
             sip_call_id = %sip_call_id,
@@ -3084,19 +3085,19 @@ pub(crate) fn record_call_ended(cause: CdrTerminationCause, duration_secs: f64) 
 /// also checks the delayed-offer pending window, where a call has a
 /// dialog (we sent 200-with-offer) but no controller yet.
 impl DialogTerminator for BridgingAcceptor {
-    fn terminate(&self, sip_call_id: &str) -> bool {
+    fn terminate_from_cancel(&self, sip_call_id: &str, remote_tag: &str) -> bool {
         // CANCEL path: controller registry only. A CANCEL racing past
         // our delayed-offer 200 must NOT reap the pending call —
         // RFC 3261 §9.2: CANCEL after a final response has no effect;
         // the peer either ACKs with an answer or BYEs.
-        self.registry.terminate(sip_call_id)
+        self.registry.terminate_from_cancel(sip_call_id, remote_tag)
     }
 
-    fn terminate_from_bye(&self, sip_call_id: &str) -> bool {
-        if self.registry.terminate_from_bye(sip_call_id) {
+    fn terminate_from_bye(&self, dialog_id: &DialogId) -> bool {
+        if self.registry.terminate_from_bye(dialog_id) {
             return true;
         }
-        self.reap_pending_from_bye(sip_call_id)
+        self.reap_pending_from_bye(dialog_id)
     }
 }
 
@@ -3437,7 +3438,7 @@ impl CallAcceptor for BridgingAcceptor {
         // no record of the original codec / port / direction and
         // can't safely build a re-INVITE answer; surface that as
         // 481 (the dialog effectively isn't ours).
-        let Some(entry) = self.registry.entry(&call.sip_call_id) else {
+        let Some(entry) = self.registry.entry(call.dialog.id()) else {
             let response = UserAgentServer::create_response(
                 call.request,
                 481,
@@ -3991,7 +3992,12 @@ impl BridgingAcceptor {
         // Every accepted call has a confirmed dialog in the shared
         // store; the session-timer key below only exists when RFC 4028
         // negotiated one, so it can't stand in for this (#458).
-        let accepted_dialog_id = accepted.as_ref().map(|a| a.dialog.id().clone());
+        // `accepted` is `None` only in tests that run a call without a
+        // SIP leg. The empty tags match no dialog.
+        let dialog_id = accepted.as_ref().map_or_else(
+            || DialogId::unchecked_new(prepared.sip_call_id.as_str(), "", ""),
+            |a| a.dialog.id().clone(),
+        );
         let session_timer_key = match accepted.as_ref() {
             Some(AcceptedSession {
                 dialog,
@@ -4017,7 +4023,7 @@ impl BridgingAcceptor {
         // we sent so a future re-INVITE (hold/resume) can rebuild a
         // matching answer with just the direction flipped.
         self.registry.insert(
-            prepared.sip_call_id.clone(),
+            dialog_id.clone(),
             crate::registry::CallEntry::new(
                 prepared.handle,
                 Some(prepared.answer.answer_text.clone()),
@@ -4080,12 +4086,12 @@ impl BridgingAcceptor {
 
         let bridge_call_id = prepared.bridge_call_id.clone();
         let forge_call_id = prepared.forge_call_id.clone();
-        let sip_call_id = prepared.sip_call_id;
         let mut controller = prepared.controller;
         // prepare_call built the TransferContext before the INVITE's
-        // transport was known; give the REFER path the same inbound
-        // connection the cleanup BYE uses (TCP/TLS dialogs only).
-        controller.attach_transfer_flow(dialog_flow.clone());
+        // dialog and transport were known; give the REFER path the same
+        // dialog and inbound connection (TCP/TLS dialogs only) the
+        // cleanup BYE uses.
+        controller.attach_dialog(&dialog_id, dialog_flow.clone());
         let media = Arc::clone(&self.media);
         let registry = self.registry.clone();
         let control_registry = self.control_registry.clone();
@@ -4109,7 +4115,6 @@ impl BridgingAcceptor {
         let session_timer_manager = Arc::clone(&self.session_timer_manager);
         let dialog_handles = Arc::clone(&self.dialog_handles);
         let cleanup_session_timer_key = session_timer_key;
-        let cleanup_dialog_id = accepted_dialog_id;
 
         // Link the controller task to the accept span so the whole call —
         // INVITE handling, the controller, the WS bridge and media — is one
@@ -4138,15 +4143,14 @@ impl BridgingAcceptor {
                 // wild) still finds the entry and gets a 200 OK instead
                 // of "unknown dialog".
                 if !cleanup_handle.remote_bye_received() {
-                    send_outbound_bye(teardown.as_ref(), &sip_call_id, bridge_call_id.as_str())
-                        .await;
+                    send_outbound_bye(teardown.as_ref(), &dialog_id, bridge_call_id.as_str()).await;
                 }
                 // Retire the dialog now that the BYE exchange is done.
                 // Removal is deferred by the reaper's grace window, so a
                 // BYE retransmit arriving after this still matches —
                 // same hazard the ordering above guards against (#458).
-                if let (Some(t), Some(dialog_id)) = (teardown.as_ref(), cleanup_dialog_id) {
-                    t.reaper.retire(dialog_id);
+                if let Some(t) = teardown.as_ref() {
+                    t.reaper.retire(dialog_id.clone());
                 }
                 // `registry` deregistration is deferred to the very end,
                 // after the CDR is durably written — see the note at that
@@ -4239,7 +4243,7 @@ impl BridgingAcceptor {
                 // this detached task was cancelled mid-write, silently
                 // losing the record (issue #344). Holding the entry until
                 // the flush above completes makes the drain wait for it.
-                registry.remove(&sip_call_id);
+                registry.remove(&dialog_id);
             },
             tracing::Span::current(),
         ))
@@ -4765,6 +4769,8 @@ impl BridgingAcceptor {
                 uac: Arc::clone(&installed.uac),
                 source: DialogSource::Managed {
                     sip_call_id: sip_call_id.clone(),
+                    // Known once the call is accepted; run_call attaches it.
+                    dialog_id: None,
                     dialog_manager: Arc::clone(&installed.dialog_manager),
                 },
                 // The INVITE's transport context isn't threaded down to
@@ -4788,6 +4794,8 @@ impl BridgingAcceptor {
                 uac: Arc::clone(&installed.uac),
                 source: DialogSource::Managed {
                     sip_call_id: sip_call_id.clone(),
+                    // Known once the call is accepted; run_call attaches it.
+                    dialog_id: None,
                     dialog_manager: Arc::clone(&installed.dialog_manager),
                 },
                 flow: None,
@@ -5247,15 +5255,9 @@ impl BridgingAcceptor {
     ///
     /// Sync on purpose: the caller sits on sip-glue's synchronous BYE
     /// dispatch path, so the CDR emit and forge teardown are spawned.
-    fn reap_pending_from_bye(&self, sip_call_id: &str) -> bool {
-        let entry = {
-            let mut pending = self.pending_delayed.write();
-            let key = pending
-                .iter()
-                .find(|(_, p)| p.sip_call_id == sip_call_id)
-                .map(|(id, _)| id.clone());
-            key.and_then(|id| pending.remove(&id))
-        };
+    fn reap_pending_from_bye(&self, dialog_id: &DialogId) -> bool {
+        // Bound out of the guard first: the guard must not live on.
+        let entry = self.pending_delayed.write().remove(dialog_id);
         let Some(stale) = entry else {
             return false;
         };
@@ -8009,10 +8011,14 @@ a=sendrecv\r\n",
     #[tokio::test]
     async fn bye_during_pending_delayed_offer_reaps_the_call() {
         let (acceptor, media, sink) = pending_test_acceptor(41000, 41100);
-        park_pending(&acceptor, &media, "bye-pending@peer").await;
+        let dialog = park_pending(&acceptor, &media, "bye-pending@peer").await;
+
+        // Another call's BYE, with the same Call-ID, reaps nothing.
+        let other = DialogId::new("bye-pending@peer", "lt", "other").unwrap();
+        assert!(!acceptor.terminate_from_bye(&other));
 
         // Through the DialogTerminator surface the daemon installs.
-        assert!(acceptor.terminate_from_bye("bye-pending@peer"));
+        assert!(acceptor.terminate_from_bye(dialog.id()));
         assert!(acceptor.pending_delayed.read().is_empty());
 
         // CDR emit + forge teardown run on a spawned task.
@@ -8036,7 +8042,7 @@ a=sendrecv\r\n",
         }
 
         // A second BYE (or one for an unknown dialog): nothing to reap.
-        assert!(!acceptor.terminate_from_bye("bye-pending@peer"));
+        assert!(!acceptor.terminate_from_bye(dialog.id()));
     }
 
     /// A CANCEL racing past our delayed-offer 200 must NOT reap the
@@ -8046,7 +8052,7 @@ a=sendrecv\r\n",
     async fn cancel_does_not_reap_pending_delayed_offer() {
         let (acceptor, media, _sink) = pending_test_acceptor(41200, 41300);
         park_pending(&acceptor, &media, "cancel-pending@peer").await;
-        assert!(!acceptor.terminate("cancel-pending@peer"));
+        assert!(!acceptor.terminate_from_cancel("cancel-pending@peer", "rt"));
         assert_eq!(acceptor.pending_delayed.read().len(), 1);
     }
 

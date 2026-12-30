@@ -292,7 +292,8 @@ async fn a_browser_call_carries_audio_to_the_ws_server_and_back() {
 
     // Hang up the way a BYE does, then prove the slot came back.
     registry
-        .lookup("wss-call@browser")
+        .lookup_call_id("wss-call@browser")
+        .pop()
         .expect("registered")
         .shutdown();
     talker.abort();

@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use sip_core::SipUri;
-use sip_dialog::{Dialog, DialogManager};
+use sip_dialog::{Dialog, DialogId, DialogManager};
 use sip_uac::integrated::IntegratedUAC;
 
 use crate::acceptor::DialogFlow;
@@ -43,10 +43,14 @@ use crate::registry::ConsultRegistry;
 #[derive(Clone)]
 pub enum DialogSource {
     /// Inbound leg: the UAS owns the canonical dialog; resolve a
-    /// per-task clone from the shared [`DialogManager`] by SIP
-    /// Call-ID at REFER time.
+    /// per-task clone from the shared [`DialogManager`] at REFER time.
+    /// By the full dialog id: another dialog with this Call-ID may be in
+    /// the store, one that is up or one that ended a moment ago.
     Managed {
         sip_call_id: String,
+        /// `None` until the call is accepted, when
+        /// `CallController::attach_dialog` sets it.
+        dialog_id: Option<DialogId>,
         dialog_manager: Arc<DialogManager>,
     },
     /// Outbound leg: the originate path holds the confirmed dialog
@@ -72,9 +76,10 @@ impl DialogSource {
     pub(crate) fn resolve(&self) -> Option<Dialog> {
         match self {
             DialogSource::Managed {
-                sip_call_id,
+                dialog_id,
                 dialog_manager,
-            } => dialog_manager.find_by_call_id(sip_call_id),
+                ..
+            } => dialog_id.as_ref().and_then(|id| dialog_manager.get(id)),
             DialogSource::Direct { dialog, .. } => Some(dialog.lock().clone()),
         }
     }
@@ -189,6 +194,14 @@ impl DialogControl {
     /// (issue #353). No-op for inbound legs. See [`DialogSource::commit`].
     pub(crate) fn commit(&self, dialog: &sip_dialog::Dialog) {
         self.source.commit(dialog)
+    }
+
+    /// Tell an inbound leg which dialog is its own. The outbound leg
+    /// holds its dialog already.
+    pub(crate) fn attach_dialog(&mut self, id: &DialogId) {
+        if let DialogSource::Managed { dialog_id, .. } = &mut self.source {
+            *dialog_id = Some(id.clone());
+        }
     }
 
     /// Per-task dialog clone, or `None` if the dialog is gone.
@@ -470,6 +483,7 @@ mod tests {
             .expect("seed the store");
         let src = DialogSource::Managed {
             sip_call_id: "in@pbx".into(),
+            dialog_id: Some(DialogId::new("in@pbx", "ltag", "rtag").unwrap()),
             dialog_manager: Arc::clone(&dialog_manager),
         };
         let base = src.resolve().unwrap().local_cseq();
@@ -487,6 +501,31 @@ mod tests {
         );
     }
 
+    /// Another dialog with the same Call-ID in the store is not ours,
+    /// and before the call is accepted there is none to pick.
+    #[test]
+    fn managed_source_resolves_its_own_dialog_only() {
+        let dialog_manager = Arc::new(DialogManager::new());
+        for tag in ["r1", "r2", "r3"] {
+            dialog_manager
+                .insert(consult_dialog("same@pbx", "ltag", tag))
+                .expect("seed the store");
+        }
+        let source = |dialog_id| DialogSource::Managed {
+            sip_call_id: "same@pbx".into(),
+            dialog_id,
+            dialog_manager: Arc::clone(&dialog_manager),
+        };
+        for tag in ["r1", "r2", "r3"] {
+            let id = DialogId::new("same@pbx", "ltag", tag).unwrap();
+            let dialog = source(Some(id)).resolve().expect("in the store");
+            assert_eq!(dialog.id().remote_tag(), tag);
+        }
+        let other = DialogId::new("same@pbx", "ltag", "r4").unwrap();
+        assert!(source(Some(other)).resolve().is_none());
+        assert!(source(None).resolve().is_none());
+    }
+
     #[test]
     fn managed_source_misses_when_dialog_is_gone_and_byes() {
         // Inbound legs: resolution goes through the shared manager;
@@ -494,6 +533,7 @@ mod tests {
         // post-REFER BYE stays on (RFC 5589 §6.1 pattern).
         let src = DialogSource::Managed {
             sip_call_id: "gone@pbx".into(),
+            dialog_id: Some(DialogId::new("gone@pbx", "ltag", "rtag").unwrap()),
             dialog_manager: Arc::new(DialogManager::new()),
         };
         assert!(src.resolve().is_none());
@@ -569,6 +609,7 @@ mod tests {
         // to write back here, and nothing to claim we did.
         let src = DialogSource::Managed {
             sip_call_id: "leg@pbx".into(),
+            dialog_id: Some(DialogId::new("leg@pbx", "ltag", "rtag").unwrap()),
             dialog_manager: Arc::new(DialogManager::new()),
         };
         let dialog = consult_dialog("leg@pbx", "ltag", "rtag");

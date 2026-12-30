@@ -86,7 +86,8 @@ async fn run_call_emits_cdr_when_controller_exits() {
     // Tell the controller to stop via the registry — same path BYE
     // uses.
     let h = registry
-        .lookup("abc-cdr@pbx.example.com")
+        .lookup_call_id("abc-cdr@pbx.example.com")
+        .pop()
         .expect("registered");
     h.shutdown();
 
@@ -174,7 +175,8 @@ async fn null_sink_is_the_default_when_no_sink_configured() {
     let run_handle = acceptor.run_call(prepared, "main_reception", None);
     tokio::time::sleep(Duration::from_millis(150)).await;
     let h = registry
-        .lookup("abc-cdr@pbx.example.com")
+        .lookup_call_id("abc-cdr@pbx.example.com")
+        .pop()
         .expect("registered");
     h.shutdown();
     tokio::time::timeout(Duration::from_secs(3), run_handle)

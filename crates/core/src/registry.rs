@@ -1,4 +1,4 @@
-//! Process-wide map from SIP `Call-ID` to the per-call
+//! Process-wide map from a SIP dialog to the per-call
 //! [`CallHandle`].
 //!
 //! The registry exists so the SIP-side method handlers (BYE, CANCEL)
@@ -8,16 +8,14 @@
 //! gone — the call only ends when the WS server hangs up or the
 //! forge tap notices RTP stop.
 //!
-//! ## Why SIP `Call-ID` and not the dialog id
+//! ## Why the dialog id and not SIP `Call-ID`
 //!
-//! The dialog id is `(Call-ID, local_tag, remote_tag)`. It changes
-//! on dialog-fork events (rare, but possible) and isn't fully
-//! formed until the local tag is generated. SIP `Call-ID` is
-//! present on every message in the same dialog tree from INVITE
-//! through BYE, so it's the simplest correlator for our v1
-//! single-dialog-per-call model. Per RFC 3261 §8.1.1.4 the Call-ID
-//! is unique across the dialog's lifetime, which is the property
-//! we need.
+//! The dialog id is `(Call-ID, local_tag, remote_tag)`, and RFC 3261
+//! §12 needs all three. A B2BUA or a forking proxy can have two calls
+//! up at once with one `Call-ID`. Keyed by `Call-ID`, the second call
+//! took the first one's place here: a BYE for the first then ended the
+//! second, and nothing could end the first. A call is registered once
+//! its dialog is confirmed, so the id is complete by then.
 //!
 //! ## Why not per-call state
 //!
@@ -39,7 +37,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
-use sip_dialog::Dialog;
+use sip_dialog::{Dialog, DialogId};
 use siphon_ai_sip_glue::DialogTerminator;
 use tracing::{debug, warn};
 
@@ -99,7 +97,7 @@ impl CallEntry {
 /// Process-wide handle table. Cheap to clone (`Arc` inside).
 #[derive(Debug, Clone, Default)]
 pub struct CallRegistry {
-    inner: Arc<RwLock<HashMap<String, CallEntry>>>,
+    inner: Arc<RwLock<HashMap<DialogId, CallEntry>>>,
 }
 
 impl CallRegistry {
@@ -117,52 +115,68 @@ impl CallRegistry {
         self.inner.read().is_empty()
     }
 
-    /// Insert a call entry under `sip_call_id`. If an entry for the
-    /// same Call-ID already existed, the previous one is dropped
-    /// and a warning is logged — that situation is a bug in the
-    /// caller (two concurrent acceptances of the same Call-ID).
-    pub fn insert(&self, sip_call_id: impl Into<String>, entry: CallEntry) {
-        let key = sip_call_id.into();
+    /// Insert a call entry under its dialog. If an entry for the same
+    /// dialog already existed, the previous one is dropped and a
+    /// warning is logged — that situation is a bug in the caller (one
+    /// dialog accepted twice).
+    pub fn insert(&self, dialog_id: DialogId, entry: CallEntry) {
+        let sip_call_id = dialog_id.call_id().to_string();
         let mut guard = self.inner.write();
-        if let Some(prev) = guard.insert(key.clone(), entry) {
+        if let Some(prev) = guard.insert(dialog_id, entry) {
             warn!(
-                sip_call_id = %key,
+                sip_call_id = %sip_call_id,
                 bridge_call_id = %prev.handle.call_id(),
                 "registry insert collided with existing entry; previous handle dropped"
             );
         } else {
-            debug!(sip_call_id = %key, "registered call");
+            debug!(sip_call_id = %sip_call_id, "registered call");
         }
     }
 
-    /// Look up a [`CallHandle`] by SIP Call-ID. Returns a clone —
+    /// Look up a [`CallHandle`] by its dialog. Returns a clone —
     /// the underlying handle is itself an `Arc`-of-`Notify`, so
     /// cloning is essentially free.
-    pub fn lookup(&self, sip_call_id: &str) -> Option<CallHandle> {
-        self.inner.read().get(sip_call_id).map(|e| e.handle.clone())
+    pub fn lookup(&self, dialog_id: &DialogId) -> Option<CallHandle> {
+        self.inner.read().get(dialog_id).map(|e| e.handle.clone())
     }
 
-    /// Borrow the full [`CallEntry`] for a Call-ID. Used by the
+    /// Every call with this SIP Call-ID, usually one. For the admin
+    /// alias that takes a Call-ID; anything that has a dialog must use
+    /// [`Self::lookup`]. Walks all calls.
+    pub fn lookup_call_id(&self, sip_call_id: &str) -> Vec<CallHandle> {
+        self.inner
+            .read()
+            .iter()
+            .filter(|(id, _)| id.call_id() == sip_call_id)
+            .map(|(_, e)| e.handle.clone())
+            .collect()
+    }
+
+    /// Borrow the full [`CallEntry`] for a dialog. Used by the
     /// re-INVITE handler to read back the cached answer SDP.
-    pub fn entry(&self, sip_call_id: &str) -> Option<CallEntry> {
-        self.inner.read().get(sip_call_id).cloned()
+    pub fn entry(&self, dialog_id: &DialogId) -> Option<CallEntry> {
+        self.inner.read().get(dialog_id).cloned()
     }
 
-    /// Remove and return the handle for `sip_call_id`, if any. The
+    /// Remove and return the handle for `dialog_id`, if any. The
     /// controller task calls this on its way out so the entry
     /// doesn't leak after the call ends.
-    pub fn remove(&self, sip_call_id: &str) -> Option<CallHandle> {
-        let removed = self.inner.write().remove(sip_call_id);
+    pub fn remove(&self, dialog_id: &DialogId) -> Option<CallHandle> {
+        let removed = self.inner.write().remove(dialog_id);
         if removed.is_some() {
-            debug!(sip_call_id = %sip_call_id, "deregistered call");
+            debug!(sip_call_id = %dialog_id.call_id(), "deregistered call");
         }
         removed.map(|e| e.handle)
     }
 
-    /// Snapshot every currently-registered Call-ID. Order is
-    /// unspecified. Intended for admin / debug introspection.
-    pub fn snapshot_call_ids(&self) -> Vec<String> {
-        self.inner.read().keys().cloned().collect()
+    /// The handle of every currently-registered call. Order is
+    /// unspecified. Used by the drain to end what is left.
+    pub fn snapshot_handles(&self) -> Vec<CallHandle> {
+        self.inner
+            .read()
+            .values()
+            .map(|e| e.handle.clone())
+            .collect()
     }
 }
 
@@ -244,8 +258,8 @@ impl ConsultRegistry {
 /// [`CallHandle`], covering inbound *and* outbound calls for their
 /// whole lifetime (DEV_PLAN_0.7.0.md §2.3).
 ///
-/// The existing [`CallRegistry`] is keyed by SIP `Call-ID` and only
-/// tracks inbound calls (for BYE/CANCEL). Conference admin
+/// The existing [`CallRegistry`] is keyed by SIP dialog (for
+/// BYE/CANCEL). Conference admin
 /// (`/admin/v1/conferences/:id/participants`) needs to reach *any*
 /// active call by the bridge id operators see in conference events,
 /// CDRs, and the originate response — so this is a separate, bridge-id
@@ -425,8 +439,17 @@ impl CallControlRegistry {
 /// `crate::acceptor`), not here — that keeps "the controller exited
 /// cleanly" as the single trigger for deregistration.
 impl DialogTerminator for CallRegistry {
-    fn terminate(&self, sip_call_id: &str) -> bool {
-        match self.lookup(sip_call_id) {
+    /// Matched by `Call-ID` and the peer's tag. Without the tag, a
+    /// CANCEL for a second INVITE with the same `Call-ID` would end the
+    /// call that is already up.
+    fn terminate_from_cancel(&self, sip_call_id: &str, remote_tag: &str) -> bool {
+        let handle = self
+            .inner
+            .read()
+            .iter()
+            .find(|(id, _)| id.call_id() == sip_call_id && id.remote_tag() == remote_tag)
+            .map(|(_, e)| e.handle.clone());
+        match handle {
             Some(handle) => {
                 handle.shutdown();
                 true
@@ -435,16 +458,15 @@ impl DialogTerminator for CallRegistry {
         }
     }
 
-    /// BYE-driven shutdown: same as [`Self::terminate`], plus mark
-    /// the handle so the post-controller cleanup knows the peer
-    /// has already taken down the SIP dialog and skips sending an
-    /// outbound BYE. Without this, a controller that exited because
+    /// BYE-driven shutdown: mark the handle so the post-controller
+    /// cleanup knows the peer has already taken down the SIP dialog and
+    /// skips sending an outbound BYE. Without this, a controller that exited because
     /// of a remote BYE would still try to BYE the peer back —
     /// harmless but redundant. The asymmetry with CANCEL is
     /// deliberate: a CANCEL is pre-2xx and the dialog never confirms,
     /// so no outbound BYE is needed there either.
-    fn terminate_from_bye(&self, sip_call_id: &str) -> bool {
-        match self.lookup(sip_call_id) {
+    fn terminate_from_bye(&self, dialog_id: &DialogId) -> bool {
+        match self.lookup(dialog_id) {
             Some(handle) => {
                 handle.mark_remote_bye();
                 handle.shutdown();
@@ -579,57 +601,110 @@ mod tests {
         handle
     }
 
+    /// The dialog of a call from the peer whose tag is `remote_tag`.
+    fn dialog_id(call_id: &str, remote_tag: &str) -> DialogId {
+        DialogId::new(call_id, format!("ours-{remote_tag}"), remote_tag).expect("dialog id")
+    }
+
     #[test]
     fn insert_lookup_remove_round_trip() {
         let reg = CallRegistry::new();
         assert_eq!(reg.len(), 0);
 
         let h = fresh_handle("siphon-1");
-        reg.insert("abc@pbx", CallEntry::new(h.clone(), None));
+        reg.insert(dialog_id("abc@pbx", "t"), CallEntry::new(h.clone(), None));
         assert_eq!(reg.len(), 1);
 
-        let looked_up = reg.lookup("abc@pbx").expect("present");
+        let looked_up = reg.lookup(&dialog_id("abc@pbx", "t")).expect("present");
         assert_eq!(looked_up.call_id().as_str(), "siphon-1");
 
-        let removed = reg.remove("abc@pbx").expect("present");
+        let removed = reg.remove(&dialog_id("abc@pbx", "t")).expect("present");
         assert_eq!(removed.call_id().as_str(), "siphon-1");
         assert!(reg.is_empty());
 
         // Removing again is a no-op.
-        assert!(reg.remove("abc@pbx").is_none());
+        assert!(reg.remove(&dialog_id("abc@pbx", "t")).is_none());
     }
 
     #[test]
     fn lookup_returns_none_for_unknown_call_id() {
         let reg = CallRegistry::new();
-        reg.insert("abc@pbx", fresh_entry("siphon-1"));
-        assert!(reg.lookup("never-seen@pbx").is_none());
+        reg.insert(dialog_id("abc@pbx", "t"), fresh_entry("siphon-1"));
+        assert!(reg.lookup(&dialog_id("never-seen@pbx", "t")).is_none());
     }
 
     #[test]
     fn duplicate_insert_replaces_and_warns() {
-        // Same Call-ID inserted twice — second insert wins; first
+        // Same dialog inserted twice — second insert wins; first
         // handle is dropped. (Tracing assertions are out of scope;
         // the regression we care about is that lookup returns the
         // *new* handle.)
         let reg = CallRegistry::new();
-        reg.insert("dupe@pbx", fresh_entry("siphon-old"));
-        reg.insert("dupe@pbx", fresh_entry("siphon-new"));
+        reg.insert(dialog_id("dupe@pbx", "t"), fresh_entry("siphon-old"));
+        reg.insert(dialog_id("dupe@pbx", "t"), fresh_entry("siphon-new"));
         assert_eq!(
-            reg.lookup("dupe@pbx").unwrap().call_id().as_str(),
+            reg.lookup(&dialog_id("dupe@pbx", "t"))
+                .unwrap()
+                .call_id()
+                .as_str(),
             "siphon-new"
         );
         assert_eq!(reg.len(), 1);
     }
 
+    /// Two calls at once with one Call-ID, told apart by their tags.
     #[test]
-    fn snapshot_lists_all_known_call_ids() {
+    fn calls_that_share_a_call_id_are_kept_apart() {
         let reg = CallRegistry::new();
-        reg.insert("a@pbx", fresh_entry("siphon-a"));
-        reg.insert("b@pbx", fresh_entry("siphon-b"));
-        let mut ids = reg.snapshot_call_ids();
+        let (first, second) = (dialog_id("same@pbx", "a"), dialog_id("same@pbx", "b"));
+        let (h1, h2) = (fresh_handle("siphon-1"), fresh_handle("siphon-2"));
+        reg.insert(first.clone(), CallEntry::new(h1.clone(), None));
+        reg.insert(second.clone(), CallEntry::new(h2.clone(), None));
+        assert_eq!(reg.len(), 2);
+        assert_eq!(reg.lookup_call_id("same@pbx").len(), 2);
+
+        assert!(reg.terminate_from_bye(&first));
+        assert!(h1.remote_bye_received());
+        assert!(!h2.remote_bye_received());
+
+        // A BYE with our tag and the peer's swapped, or with a tag that
+        // no call has, matches neither.
+        let swapped = DialogId::new("same@pbx", "b", "ours-b").unwrap();
+        assert!(!reg.terminate_from_bye(&swapped));
+        assert!(!reg.terminate_from_bye(&dialog_id("same@pbx", "c")));
+
+        // The first call's teardown leaves the second registered.
+        reg.remove(&first);
+        assert_eq!(
+            reg.lookup(&second).expect("still up").call_id().as_str(),
+            "siphon-2"
+        );
+    }
+
+    /// A CANCEL for an INVITE that is not a call yet must not end the
+    /// call that is up with the same Call-ID.
+    #[test]
+    fn cancel_matches_the_peers_tag() {
+        let reg = CallRegistry::new();
+        reg.insert(dialog_id("same@pbx", "a"), fresh_entry("siphon-1"));
+        assert!(!reg.terminate_from_cancel("same@pbx", "b"));
+        assert!(!reg.terminate_from_cancel("same@pbx", ""));
+        assert!(!reg.terminate_from_cancel("other@pbx", "a"));
+        assert!(reg.terminate_from_cancel("same@pbx", "a"));
+    }
+
+    #[test]
+    fn snapshot_has_every_call() {
+        let reg = CallRegistry::new();
+        reg.insert(dialog_id("same@pbx", "a"), fresh_entry("siphon-a"));
+        reg.insert(dialog_id("same@pbx", "b"), fresh_entry("siphon-b"));
+        let mut ids: Vec<String> = reg
+            .snapshot_handles()
+            .iter()
+            .map(|h| h.call_id().as_str().to_string())
+            .collect();
         ids.sort();
-        assert_eq!(ids, vec!["a@pbx".to_string(), "b@pbx".to_string()]);
+        assert_eq!(ids, ["siphon-a", "siphon-b"]);
     }
 
     #[test]
@@ -663,9 +738,9 @@ mod tests {
         // and the BYE handler share one registry.
         let a = CallRegistry::new();
         let b = a.clone();
-        a.insert("x@pbx", fresh_entry("siphon-1"));
-        assert!(b.lookup("x@pbx").is_some());
-        b.remove("x@pbx");
+        a.insert(dialog_id("x@pbx", "t"), fresh_entry("siphon-1"));
+        assert!(b.lookup(&dialog_id("x@pbx", "t")).is_some());
+        b.remove(&dialog_id("x@pbx", "t"));
         assert!(a.is_empty());
     }
 
@@ -685,24 +760,30 @@ mod tests {
         let handle = fresh_handle("siphon-1");
         assert!(!handle.remote_bye_received());
 
-        reg.insert("abc@pbx", CallEntry::new(handle.clone(), None));
+        reg.insert(
+            dialog_id("abc@pbx", "t"),
+            CallEntry::new(handle.clone(), None),
+        );
 
-        let signalled = reg.terminate_from_bye("abc@pbx");
+        let signalled = reg.terminate_from_bye(&dialog_id("abc@pbx", "t"));
         assert!(signalled);
         assert!(handle.remote_bye_received());
     }
 
     #[test]
-    fn terminate_does_not_mark_remote_bye() {
-        // CANCEL goes through `terminate`, not `terminate_from_bye`,
+    fn terminate_from_cancel_does_not_mark_remote_bye() {
+        // CANCEL goes through `terminate_from_cancel`, not `terminate_from_bye`,
         // because CANCEL is pre-2xx and the dialog never confirmed.
         // The flag must stay false so the cleanup task sees "local
         // shutdown" semantics.
         let reg = CallRegistry::new();
         let handle = fresh_handle("siphon-2");
-        reg.insert("xyz@pbx", CallEntry::new(handle.clone(), None));
+        reg.insert(
+            dialog_id("xyz@pbx", "t"),
+            CallEntry::new(handle.clone(), None),
+        );
 
-        let signalled = reg.terminate("xyz@pbx");
+        let signalled = reg.terminate_from_cancel("xyz@pbx", "t");
         assert!(signalled);
         assert!(!handle.remote_bye_received());
     }
@@ -710,7 +791,7 @@ mod tests {
     #[test]
     fn terminate_from_bye_unknown_returns_false() {
         let reg = CallRegistry::new();
-        assert!(!reg.terminate_from_bye("never-seen@pbx"));
+        assert!(!reg.terminate_from_bye(&dialog_id("never-seen@pbx", "t")));
     }
 
     #[test]

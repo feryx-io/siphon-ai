@@ -700,7 +700,7 @@ forms. The aliases will not be removed before a 1.0.
 | Deprecated alias | Canonical route | Difference |
 |------------------|-----------------|------------|
 | `GET /admin/calls` | `GET /admin/v1/calls` | none |
-| `POST /admin/calls/:id/hangup` | `POST /admin/v1/calls/:id/hangup` | **id namespace**: the alias takes the **SIP** Call-ID (`sip_call_id` from the listing); the v1 route takes the **bridge** `call_id`. Neither accepts the other's id (a wrong-namespace id is a `404`) — the listing returns both, so use whichever endpoint matches the id you hold. |
+| `POST /admin/calls/:id/hangup` | `POST /admin/v1/calls/:id/hangup` | **id namespace**: the alias takes the **SIP** Call-ID (`sip_call_id` from the listing), and hangs up **every** call that has it, since calls can share one; the v1 route takes the **bridge** `call_id`. Neither accepts the other's id (a wrong-namespace id is a `404`) — the listing returns both, so use whichever endpoint matches the id you hold. |
 | `GET /admin/registrations` | `GET /admin/v1/registrations` | none |
 | `GET`/`PUT /admin/log` | `GET`/`PUT /admin/v1/log` | none |
 | `POST /admin/hep/test` | `POST /admin/v1/hep/test` | none |

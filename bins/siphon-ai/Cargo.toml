@@ -114,6 +114,9 @@ opentelemetry_sdk = { version = "0.32.1", features = ["rt-tokio"] }
 # (the registration drive-loop tests run on virtual time).
 tokio        = { workspace = true, features = ["macros", "rt", "time", "net", "sync", "test-util"] }
 tempfile     = "3"
+# The WS server side of the end-to-end call tests.
+futures.workspace           = true
+tokio-tungstenite.workspace = true
 
 # Debian package (`cargo deb -p siphon-ai`). Installs the static binary,
 # a default conffile, both licenses + README as docs, and a systemd unit

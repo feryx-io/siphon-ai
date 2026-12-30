@@ -834,9 +834,9 @@ impl<A: CallAcceptor + 'static> UasRequestHandler for RoutingHandler<A> {
         request: &Request,
         handle: ServerTransactionHandle,
         ctx: &TransportContext,
-        _dialog: &Dialog,
+        dialog: &Dialog,
     ) -> anyhow::Result<()> {
-        match dispatch_bye(self.terminator.as_ref(), request) {
+        match dispatch_bye(self.terminator.as_ref(), request, dialog.id()) {
             DialogAction::SendFinal(mut response) => {
                 self.fill_response(&mut response, ctx).await;
                 handle.send_final(response).await;

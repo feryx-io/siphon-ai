@@ -185,9 +185,12 @@ pub trait CallRegistryHandle: Send + Sync + 'static {
     /// stats) and the SIP Call-ID (legacy `hangup` alias). See
     /// [`AdminCallRow`].
     fn snapshot_calls(&self) -> Vec<AdminCallRow>;
-    /// Best-effort: returns `true` iff a call with that SIP Call-ID
-    /// existed and was signalled to shut down.
-    fn hangup(&self, sip_call_id: &str) -> bool;
+    /// Best-effort: returns `true` iff a call with that bridge
+    /// `call_id` existed and was signalled to shut down.
+    fn hangup(&self, call_id: &str) -> bool;
+    /// The same by SIP Call-ID, for the legacy alias. Calls can share
+    /// a SIP Call-ID; all that have it are signalled.
+    fn hangup_sip_call_id(&self, sip_call_id: &str) -> bool;
 }
 
 /// Boxed clone-friendly handle the runtime constructs.
@@ -755,9 +758,9 @@ fn call_sip(state: &AdminState, call_id: &str) -> Response<Full<Bytes>> {
 
 /// `POST /admin/v1/calls/:id/hangup` (0.43.0, #362) — force-shutdown
 /// by **bridge** `call_id`, the id every other `/admin/v1/calls/:id/…`
-/// route takes. Resolved to the SIP Call-ID through the registry
-/// snapshot because the registry (and the legacy alias) key hangup by
-/// SIP Call-ID. A wrong-namespace id is just an unknown id → 404.
+/// route takes. The registry snapshot gives the SIP Call-ID for the
+/// response; the hangup goes by the bridge id, because calls can share
+/// a SIP Call-ID. A wrong-namespace id is just an unknown id → 404.
 fn hangup_call_by_bridge_id(state: &AdminState, call_id: &str) -> Response<Full<Bytes>> {
     if call_id.is_empty() {
         return json_response(
@@ -774,7 +777,7 @@ fn hangup_call_by_bridge_id(state: &AdminState, call_id: &str) -> Response<Full<
     // both misses collapse to the same 404 the caller must handle
     // anyway ("call already gone").
     match row {
-        Some(row) if reg.hangup(&row.sip_call_id) => json_response(
+        Some(row) if reg.hangup(call_id) => json_response(
             StatusCode::OK,
             &json!({
                 "shutdown_signalled": true,
@@ -799,7 +802,7 @@ fn hangup_call(state: &AdminState, sip_call_id: &str) -> Response<Full<Bytes>> {
     let Some(reg) = state.call_registry.as_ref() else {
         return service_unavailable("call registry not installed");
     };
-    let hit = reg.hangup(sip_call_id);
+    let hit = reg.hangup_sip_call_id(sip_call_id);
     if hit {
         json_response(
             StatusCode::OK,
@@ -1273,7 +1276,7 @@ mod tests {
 
     impl CallRegistryHandle for StubRegistry {
         fn snapshot_calls(&self) -> Vec<AdminCallRow> {
-            // The stub tracks SIP Call-IDs (what `hangup` matches on);
+            // The stub tracks SIP Call-IDs;
             // synthesize a bridge id for each so the listing shape can
             // be asserted.
             self.ids
@@ -1289,7 +1292,18 @@ mod tests {
                 })
                 .collect()
         }
-        fn hangup(&self, sip_call_id: &str) -> bool {
+        fn hangup(&self, call_id: &str) -> bool {
+            // Not via `hangup_sip_call_id`: the record of what was hung
+            // up shows which id the endpoint used.
+            let mut ids = self.ids.lock().unwrap();
+            let Some(idx) = ids.iter().position(|x| format!("siphon-{x}") == call_id) else {
+                return false;
+            };
+            ids.remove(idx);
+            self.hung_up.lock().unwrap().push(call_id.to_string());
+            true
+        }
+        fn hangup_sip_call_id(&self, sip_call_id: &str) -> bool {
             let mut ids = self.ids.lock().unwrap();
             if let Some(idx) = ids.iter().position(|x| x == sip_call_id) {
                 ids.remove(idx);
@@ -1547,8 +1561,9 @@ mod tests {
         }
     }
 
-    /// `POST /admin/v1/calls/:id/hangup` takes the **bridge** id and
-    /// resolves it to the SIP Call-ID the registry keys on (#362).
+    /// `POST /admin/v1/calls/:id/hangup` takes the **bridge** id
+    /// (#362) and hangs up by it, not by the SIP Call-ID, which another
+    /// call may share.
     #[tokio::test]
     async fn v1_hangup_takes_the_bridge_id() {
         let stub = Arc::new(StubRegistry {
@@ -1575,8 +1590,10 @@ mod tests {
         assert_eq!(body["shutdown_signalled"], true);
         assert_eq!(body["call_id"], "siphon-abc@host");
         assert_eq!(body["sip_call_id"], "abc@host");
-        // The registry was driven by the resolved SIP Call-ID.
-        assert_eq!(*stub.hung_up.lock().unwrap(), vec!["abc@host".to_string()]);
+        assert_eq!(
+            *stub.hung_up.lock().unwrap(),
+            vec!["siphon-abc@host".to_string()]
+        );
     }
 
     /// A SIP Call-ID on the v1 route is a wrong-namespace id → 404.

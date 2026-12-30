@@ -88,7 +88,8 @@ async fn bridged_call_ships_start_and_end_log_chunks_by_sip_call_id() {
     let run_handle = acceptor.run_call(prepared, "main_reception", None);
     tokio::time::sleep(Duration::from_millis(150)).await;
     registry
-        .lookup("abc-hep@pbx.example.com")
+        .lookup_call_id("abc-hep@pbx.example.com")
+        .pop()
         .expect("registered")
         .shutdown();
     tokio::time::timeout(Duration::from_secs(3), run_handle)

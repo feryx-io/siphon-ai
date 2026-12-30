@@ -894,18 +894,24 @@ impl CallController {
         )
     }
 
-    /// Attach the inbound connection this call's dialog rides on to the
-    /// transfer **and** hold contexts, so an in-dialog REFER (#159) or a
-    /// bot-initiated hold/resume re-INVITE (0.7.2) reuses it instead of
-    /// dialing the peer's Contact (TCP/TLS dialogs). Called by `run_call`
-    /// after accept, when the flow is known — the contexts themselves are
-    /// built earlier, in `prepare_call`. No-op when neither is installed
-    /// or `flow` is `None`.
-    pub fn attach_transfer_flow(&mut self, flow: Option<crate::acceptor::DialogFlow>) {
+    /// Attach this call's dialog, and the inbound connection it rides on,
+    /// to the transfer **and** hold contexts, so an in-dialog REFER (#159)
+    /// or a bot-initiated hold/resume re-INVITE (0.7.2) goes out on this
+    /// call's own dialog, and reuses the connection instead of dialing the peer's Contact (TCP/TLS dialogs). Called by `run_call`
+    /// after accept, when both are known — the contexts themselves are
+    /// built earlier, in `prepare_call`. No-op when neither is
+    /// installed.
+    pub fn attach_dialog(
+        &mut self,
+        dialog_id: &sip_dialog::DialogId,
+        flow: Option<crate::acceptor::DialogFlow>,
+    ) {
         if let Some(transfer) = self.cfg.transfer.as_mut() {
+            transfer.control.attach_dialog(dialog_id);
             transfer.control.flow = flow.clone();
         }
         if let Some(hold) = self.cfg.hold.as_mut() {
+            hold.control.attach_dialog(dialog_id);
             hold.control.flow = flow;
         }
     }

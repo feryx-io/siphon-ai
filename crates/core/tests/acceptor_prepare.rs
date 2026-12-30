@@ -275,7 +275,7 @@ async fn route_without_ws_url_when_no_default_yields_503() {
 async fn prepare_exposes_handle_and_sip_call_id_for_registry_use() {
     // The whole point of surfacing `handle` and `sip_call_id` from
     // PreparedCall is so on_matched (and any tests that mirror it)
-    // can register the handle keyed by Call-ID.
+    // can register the handle under the call's dialog.
     let (acceptor, _, _, registry) = build_acceptor(51100, 51200);
     let routes = one_route_routes();
     let req = invite(
@@ -294,19 +294,23 @@ async fn prepare_exposes_handle_and_sip_call_id_for_registry_use() {
     assert_eq!(prepared.handle.call_id().as_str(), "siphon-test-fixed");
 
     // Mirror the on_matched register step.
+    let dialog_id = sip_dialog::DialogId::new(&prepared.sip_call_id, "ours", "theirs").unwrap();
     registry.insert(
-        prepared.sip_call_id.clone(),
+        dialog_id.clone(),
         siphon_ai_core::registry::CallEntry::new(
             prepared.handle,
             Some(prepared.answer.answer_text.clone()),
         ),
     );
-    let looked_up = registry.lookup("abc-123@pbx.example.com").expect("present");
+    let looked_up = registry
+        .lookup_call_id("abc-123@pbx.example.com")
+        .pop()
+        .expect("present");
     assert_eq!(looked_up.call_id().as_str(), "siphon-test-fixed");
     assert_eq!(registry.len(), 1);
 
     // Mirror the spawned-task remove step.
-    registry.remove("abc-123@pbx.example.com");
+    registry.remove(&dialog_id);
     assert!(registry.is_empty());
 }
 

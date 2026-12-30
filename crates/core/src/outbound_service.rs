@@ -1143,9 +1143,9 @@ async fn run_call(
     // listing (issue #311).
     ctx.control_registry
         .insert(handle, sip_call_id.clone(), Direction::Outbound);
-    // …and by SIP Call-ID, which is what UAS dispatch resolves an
+    // …and by SIP dialog, which is what UAS dispatch resolves an
     // inbound in-dialog BYE/CANCEL against. The two registries are
-    // separate namespaces (bridge id vs SIP Call-ID) and outbound legs
+    // separate namespaces (bridge id vs SIP dialog) and outbound legs
     // previously joined only the first, so a far-end BYE reached
     // `on_bye`, missed the lookup, and terminated nothing (#324).
     //
@@ -1156,7 +1156,7 @@ async fn run_call(
     // unregistered dialog used to produce. Renegotiating an outbound leg
     // is genuinely unimplemented, so 501 is the honest answer.
     ctx.call_registry.insert(
-        sip_call_id.clone(),
+        outbound_dialog_id.clone(),
         CallEntry::new(cleanup_handle.clone(), None),
     );
 
@@ -1286,7 +1286,7 @@ async fn run_call(
     // wait for it. A BYE retransmit racing this window still finds the
     // entry and gets a 200, same as before — the slot just lives a few
     // milliseconds longer.
-    ctx.call_registry.remove(&sip_call_id);
+    ctx.call_registry.remove(&outbound_dialog_id);
 }
 
 /// Assemble the CDR for an answered outbound call — the outbound
