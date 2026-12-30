@@ -1749,15 +1749,12 @@ async fn wait_for_force_signal() {
 /// BYEs to flush and the cleanup tasks to drain the registry before the
 /// caller proceeds to transport teardown.
 async fn terminate_stragglers(registry: &CallRegistry) {
-    let ids = registry.snapshot_call_ids();
-    let mut forced = 0usize;
-    for cid in &ids {
-        if let Some(handle) = registry.lookup(cid) {
-            handle.mark_drain_forced();
-            handle.shutdown();
-            metrics::counter!(CALLS_DRAIN_FORCED_TOTAL).increment(1);
-            forced += 1;
-        }
+    let handles = registry.snapshot_handles();
+    let forced = handles.len();
+    for handle in handles {
+        handle.mark_drain_forced();
+        handle.shutdown();
+        metrics::counter!(CALLS_DRAIN_FORCED_TOTAL).increment(1);
     }
     info!(
         forced,
@@ -1877,8 +1874,8 @@ async fn build_admin(
 /// The listing (`GET /admin/v1/calls`) is sourced from the bridge-id-keyed
 /// `control` registry so it covers both inbound and outbound calls and
 /// reports the bridge `call_id` the conference/park/stats endpoints
-/// need (issue #311). `hangup` still resolves the SIP-Call-ID-keyed
-/// inbound `inner` registry — the id namespace that endpoint documents.
+/// need (issue #311). `hangup` goes by that id too; `hangup_sip_call_id`,
+/// for the deprecated alias, looks through the `inner` registry.
 struct RuntimeCallRegistry {
     inner: CallRegistry,
     control: CallControlRegistry,
@@ -1905,14 +1902,21 @@ impl CallRegistryHandle for RuntimeCallRegistry {
             })
             .collect()
     }
-    fn hangup(&self, sip_call_id: &str) -> bool {
-        match self.inner.lookup(sip_call_id) {
+    fn hangup(&self, call_id: &str) -> bool {
+        match self.control.lookup(call_id) {
             Some(handle) => {
                 handle.shutdown();
                 true
             }
             None => false,
         }
+    }
+    fn hangup_sip_call_id(&self, sip_call_id: &str) -> bool {
+        let handles = self.inner.lookup_call_id(sip_call_id);
+        for handle in &handles {
+            handle.shutdown();
+        }
+        !handles.is_empty()
     }
 }
 

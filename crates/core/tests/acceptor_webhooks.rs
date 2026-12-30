@@ -76,7 +76,10 @@ async fn run_call_emits_call_start_then_call_end() {
     let run_handle = acceptor.run_call(prepared, "webhook_route", None);
 
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let h = registry.lookup("abc-webhook@pbx").expect("registered");
+    let h = registry
+        .lookup_call_id("abc-webhook@pbx")
+        .pop()
+        .expect("registered");
     h.shutdown();
 
     tokio::time::timeout(Duration::from_secs(3), run_handle)
@@ -157,7 +160,10 @@ async fn null_webhook_sink_is_the_default() {
 
     let run_handle = acceptor.run_call(prepared, "webhook_route", None);
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let h = registry.lookup("abc-null@pbx").expect("registered");
+    let h = registry
+        .lookup_call_id("abc-null@pbx")
+        .pop()
+        .expect("registered");
     h.shutdown();
     tokio::time::timeout(Duration::from_secs(3), run_handle)
         .await

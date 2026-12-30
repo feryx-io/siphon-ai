@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ("tap unavailable; cannot hold for reconnect") instead of held. The same
   could skip the prompt of `on_ws_failure = "play_prompt"`, and happened to
   conference members. Since 0.7.3.
+- **Two calls at once with the same SIP `Call-ID` are kept apart.** A B2BUA or
+  a forking proxy can send two such calls, which differ only in their tags.
+  Calls were looked up by `Call-ID` alone, so the second took the first one's
+  place: a BYE for the first ended the second, and the first stayed up, its WS
+  server never told `stop`, until something else ended it. A re-INVITE could
+  hold the wrong call, and a transfer, a hold by the WS server or our own BYE
+  could go out on the wrong dialog. Calls are now looked up by their full
+  dialog, `Call-ID` and both tags (RFC 3261 §12). `POST
+  /admin/v1/calls/:id/hangup` hangs up exactly the call with that id; the
+  deprecated `POST /admin/calls/:sip_call_id/hangup` hangs up every call with
+  that `Call-ID`.
 
 ## [0.58.1] - 2026-12-29
 

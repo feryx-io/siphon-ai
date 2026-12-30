@@ -82,7 +82,10 @@ async fn full_call_lifecycle_emits_expected_metrics() {
     let run_handle = acceptor.run_call(prepared, "metrics_route", None);
 
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let h = registry.lookup("abc-metrics@pbx").expect("registered");
+    let h = registry
+        .lookup_call_id("abc-metrics@pbx")
+        .pop()
+        .expect("registered");
     h.shutdown();
 
     tokio::time::timeout(Duration::from_secs(3), run_handle)

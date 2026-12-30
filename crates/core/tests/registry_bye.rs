@@ -3,8 +3,8 @@
 //!
 //! Pulls together the wires the BYE plumbing layer adds:
 //! - `CallRegistry` impls `DialogTerminator`
-//! - `dispatch_bye` calls `terminate(call_id)`
-//! - `terminate` looks up the handle and calls `shutdown()`
+//! - `dispatch_bye` calls `terminate_from_bye(dialog_id)`
+//! - `terminate_from_bye` looks up the handle and calls `shutdown()`
 //! - `shutdown()` wakes the controller's main `select!`
 //! - the controller exits with [`CallTermination::LocalShutdown`]
 //!
@@ -82,6 +82,11 @@ fn bye_request(call_id: &str) -> Request {
     Request::new(RequestLine::new(Method::Bye, uri), h, Bytes::new()).unwrap()
 }
 
+/// The dialog of [`bye_request`], from our side.
+fn dialog_id(call_id: &str) -> sip_dialog::DialogId {
+    sip_dialog::DialogId::new(call_id, "u", "t").unwrap()
+}
+
 #[tokio::test]
 async fn dispatch_bye_wakes_running_controller_via_registry() {
     // 1. WS server that ACKs the start and waits for stop.
@@ -146,7 +151,7 @@ async fn dispatch_bye_wakes_running_controller_via_registry() {
     // 3. Register and start the controller.
     let registry = CallRegistry::new();
     registry.insert(
-        "abc-123@pbx.example.com",
+        dialog_id("abc-123@pbx.example.com"),
         siphon_ai_core::registry::CallEntry::new(handle, None),
     );
 
@@ -158,7 +163,7 @@ async fn dispatch_bye_wakes_running_controller_via_registry() {
     // 4. Synthesize a BYE and dispatch it through the same path
     //    `RoutingHandler::on_bye` would: registry-as-DialogTerminator.
     let bye = bye_request("abc-123@pbx.example.com");
-    let action = dispatch_bye(&registry, &bye);
+    let action = dispatch_bye(&registry, &bye, &dialog_id("abc-123@pbx.example.com"));
     match action {
         DialogAction::SendFinal(resp) => {
             assert_eq!(resp.code(), 200);
@@ -244,7 +249,7 @@ async fn bye_drives_wire_stop_with_caller_hangup_reason() {
 
     let registry = CallRegistry::new();
     registry.insert(
-        "bye-reason@pbx",
+        dialog_id("bye-reason@pbx"),
         siphon_ai_core::registry::CallEntry::new(handle, None),
     );
 
@@ -254,7 +259,7 @@ async fn bye_drives_wire_stop_with_caller_hangup_reason() {
     // Dispatch via the BYE path — `terminate_from_bye` flips
     // `remote_bye` on the handle before signalling shutdown.
     let bye = bye_request("bye-reason@pbx");
-    let _ = dispatch_bye(&registry, &bye);
+    let _ = dispatch_bye(&registry, &bye, &dialog_id("bye-reason@pbx"));
 
     let outcome = tokio::time::timeout(Duration::from_secs(3), run)
         .await
@@ -280,7 +285,7 @@ async fn dispatch_bye_for_unknown_call_id_does_not_panic() {
     // mandatory per RFC 3261 §15.1.2.)
     let registry = CallRegistry::new();
     let bye = bye_request("ghost@pbx");
-    match dispatch_bye(&registry, &bye) {
+    match dispatch_bye(&registry, &bye, &dialog_id("ghost@pbx")) {
         DialogAction::SendFinal(resp) => assert_eq!(resp.code(), 200),
     }
     assert!(registry.is_empty());
